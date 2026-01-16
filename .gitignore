@@ -1,0 +1,32 @@
+# Build artifacts
+*.o
+*.so
+*.a
+*.lo
+*.la
+*.bc
+*.ll
+*.d
+
+# Binaries
+/oamacctl
+/oamac.bpf.o
+
+# Debug / core dumps
+core
+core.*
+vgcore.*
+
+# Editor / IDE files
+*~
+.*.swp
+*.swp
+*.swo
+.DS_Store
+.vscode/
+.idea/
+
+# Generated documentation
+*.html
+
+# Systemd or deployment-specific copies (installed paths are outside repo)

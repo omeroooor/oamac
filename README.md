@@ -1,0 +1,204 @@
+# OAMAC: Origin-Aware Mandatory Access Control for Linux
+
+OAMAC is a prototype Linux security mechanism that enforces **origin-aware** mandatory access control (MAC) using eBPF LSM. It distinguishes between execution origins such as *physical*, *remote*, and *service* and uses this information to restrict access to sensitive kernel interfaces.
+
+This repository contains the core prototype used in the accompanying paper.
+
+- `oamac.bpf.c` → eBPF LSM program implementing origin classification and enforcement.
+- `oamacctl.c` → userspace control tool for managing policies.
+- `oamac-load.sh` → loader script for attaching the LSM programs and pinning maps.
+- `oamac-apply-policies.sh` → helper to replay persisted policies at boot.
+
+OAMAC **does not** require kernel patches and relies only on upstream eBPF LSM support.
+
+## Features
+
+- Classifies processes into origins (physical, remote, service, unknown) using kernel-visible signals.
+- Enforces origin-aware policies at two LSM hooks:
+  - `lsm/file_open` → restrict access to sensitive filesystem paths (e.g., `/sys`, `/proc/sys`).
+  - `lsm/bpf` → restrict BPF control-plane operations (e.g., `BPF_PROG_LOAD`, `BPF_MAP_UPDATE_ELEM`).
+- Separate policy maps for:
+  - **Path policies**: `(origin, prefix) → allow | deny`.
+  - **Interface policies**: `(origin, interface) → allow | deny`.
+- Userspace tool `oamacctl` to:
+  - Add/remove path and interface policies.
+  - Manage policies by index.
+  - List current policies, optionally filtered by type.
+- Optional persistence via `/etc/oamac/policies.conf`, replayed at boot.
+
+## Requirements
+
+- Linux kernel with **eBPF LSM** support enabled (e.g., recent Ubuntu kernel with `lsm=landlock,lockdown,yama,bpf,...`).
+- `clang` and `llvm` for compiling BPF.
+- `libbpf-dev` and `bpftool` for building and loading.
+- `systemd` for the example boot-time integration.
+
+## Build
+
+From the `oamac/` directory:
+
+```bash
+# Build the BPF object (assuming x86_64 and vmlinux.h in the current directory)
+clang -O2 -g -Wall -target bpf -D__TARGET_ARCH_x86 -I. -c oamac.bpf.c -o oamac.bpf.o
+
+# Build the control tool
+clang -O2 -Wall oamacctl.c -o oamacctl -lbpf
+```
+
+
+> On non-x86_64 systems, replace `-D__TARGET_ARCH_x86` with the appropriate architecture macro (e.g., `__TARGET_ARCH_arm64`).
+
+You should now have:
+
+- `oamac.bpf.o`
+- `oamacctl`
+
+## Installation (example layout)
+
+The following steps install OAMAC into a conventional layout and configure a `systemd` oneshot service.
+
+```bash
+sudo mkdir -p /opt/oamac /etc/oamac
+
+# Deploy BPF object and tools
+sudo cp oamac.bpf.o /opt/oamac/
+sudo cp oamacctl /usr/local/bin/oamacctl
+
+# Deploy helper scripts
+sudo cp oamac-load.sh /usr/local/sbin/oamac-load.sh
+sudo cp oamac-apply-policies.sh /usr/local/sbin/oamac-apply-policies.sh
+sudo chmod +x /usr/local/sbin/oamac-load.sh /usr/local/sbin/oamac-apply-policies.sh
+```
+
+### systemd unit
+
+Create `/etc/systemd/system/oamac.service`:
+
+```ini
+[Unit]
+Description=Origin-aware MAC (oamac) LSM loader
+After=network.target
+Wants=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/oamac-load.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and start:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable oamac.service
+sudo systemctl start oamac.service
+```
+
+## Policy configuration and persistence
+
+At runtime, policies live in two eBPF array maps:
+
+- `path_policies` for filesystem paths.
+- `iface_policies` for BPF interfaces.
+
+For convenience, OAMAC supports a simple persistent policy file that is **replayed at boot**.
+
+### `/etc/oamac/policies.conf`
+
+Each non-empty, non-comment line corresponds directly to an `oamacctl` invocation **without** the binary name.
+
+Examples:
+
+```text
+# Path policies
+path /sys deny remote
+path /sys/kernel/btf allow remote
+
+# Interface policies
+iface bpf-prog-load deny remote
+iface bpf-map-update deny remote
+```
+
+On boot, `oamac-apply-policies.sh` reads this file and executes:
+
+```bash
+sudo oamacctl <line>
+```
+
+for each line, repopulating the kernel maps from the declarative configuration.
+
+## Using `oamacctl`
+
+Basic usage (run as root):
+
+```bash
+# Show all policies
+sudo oamacctl list
+
+# Show only path or only interface policies
+sudo oamacctl list path
+sudo oamacctl list iface
+
+# Add or update a path policy
+sudo oamacctl path /sys deny remote
+sudo oamacctl path /sys/kernel/btf allow remote
+
+# Remove a path policy by specifying delete
+sudo oamacctl path /sys delete remote
+
+# Add interface policies
+sudo oamacctl iface bpf-prog-load deny remote
+sudo oamacctl iface bpf-map-update deny remote
+
+# Delete an interface policy
+sudo oamacctl iface bpf-prog-load delete remote
+```
+
+Index-based operations:
+
+```bash
+# Set path policy at a specific index
+sudo oamacctl set-index path 0 /sys deny remote
+
+# Set interface policy at a specific index
+sudo oamacctl set-index iface 0 bpf-map-update deny remote
+
+# Delete entries by index
+sudo oamacctl del-index path 0
+sudo oamacctl del-index iface 0
+```
+
+## Trying the prototype
+
+A minimal end-to-end test after installation:
+
+1. Configure policies:
+   ```bash
+   sudo tee /etc/oamac/policies.conf >/dev/null <<'EOF'
+   path /sys deny remote
+   path /sys/kernel/btf allow remote
+   iface bpf-prog-load deny remote
+   iface bpf-map-update deny remote
+   EOF
+   ```
+
+2. Restart the service so policies are applied:
+   ```bash
+   sudo systemctl restart oamac.service
+   sudo oamacctl list
+   ```
+
+3. From a **remote SSH session**, attempt to access `/sys` or load a BPF program; access should be denied according to policy.
+
+4. From a **local console/GUI terminal**, perform the same actions; they should succeed if origin is classified as physical.
+
+## Caveats
+
+- This is a research prototype, not a hardened production system.
+- It assumes a trusted kernel and correct eBPF LSM configuration.
+- Misconfigured policies can lock out legitimate administration; test on non-critical systems first.
+
+For a deeper discussion of the threat model, origin classification, and evaluation, see the accompanying paper.
