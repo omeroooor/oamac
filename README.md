@@ -195,6 +195,26 @@ A minimal end-to-end test after installation:
 
 4. From a **local console/GUI terminal**, perform the same actions; they should succeed if origin is classified as physical.
 
+
+## UNKNOWN origin and boot-time tasks
+
+OAMAC is implemented entirely using upstream Linux features (eBPF LSM) without kernel modifications. As a result, processes that already exist before OAMAC is initialized (e.g., early boot and core system services) cannot be retroactively classified. These tasks are conservatively assigned the `UNKNOWN` origin.
+
+To preserve boot safety and avoid disrupting existing system behavior, **origin-aware policies are not applied to `UNKNOWN` by default** in the current prototype. In practice, this means:
+
+- `UNKNOWN` includes both:
+  - **Early bootstrap tasks** and long-lived system services that started before OAMAC was loaded.
+  - **Genuinely ambiguous contexts** whose origin cannot be determined from available provenance.
+- The prototype **intentionally does not enforce restrictive policies on `UNKNOWN`** out of the box to avoid breaking boot or critical services.
+
+If you choose to configure policies that **deny or heavily restrict `UNKNOWN`**, you must treat this as an advanced and potentially unsafe configuration:
+
+- You may inadvertently block access for essential system daemons or services that inherited the `UNKNOWN` origin during boot.
+- Misconfigured `UNKNOWN` policies can cause subtle or hard failures (e.g., services silently failing to access `/sys` or `/proc`).
+
+**Recommendation:**  
+Unless you fully understand which processes in your environment are labeled `UNKNOWN` and have validated their behavior, **do not deploy restrictive policies for `UNKNOWN` on production or critical systems**. Test such configurations in isolated environments first.
+
 ## Caveats
 
 - This is a research prototype, not a hardened production system.
