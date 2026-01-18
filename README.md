@@ -178,18 +178,68 @@ A minimal end-to-end test after installation:
 1. Configure policies:
    ```bash
    sudo tee /etc/oamac/policies.conf >/dev/null <<'EOF'
-   path /sys deny remote
    path /sys/kernel/btf allow remote
+   path /sys/kernel/btf allow service
+   path /sys deny remote
+   path /etc/oamac deny remote
+   path /etc/oamac deny service
    iface bpf-prog-load deny remote
+   iface bpf-map-create deny remote
    iface bpf-map-update deny remote
+   iface bpf-prog-load deny service
+   iface bpf-map-create deny service
+   iface bpf-map-update deny service
    EOF
    ```
 
-2. Restart the service so policies are applied:
+   Policy rationale:
+
+   - path /sys/kernel/btf allow remote
+     - Allows remote tools to read kernel BTF metadata (e.g., for observability) without exposing broader sysfs control surfaces.
+     - Must appear before broader /sys denies so it takes precedence.
+
+   - path /sys/kernel/btf allow service
+     - Allows service-origin processes (e.g., observability/agent units) to read kernel BTF metadata while keeping broader sysfs control surfaces restricted.
+     - Keep this specific allow before broader /sys denies so it takes precedence for service origin as well.
+
+   - path /sys deny remote
+     - Denies remote-origin access to sysfs control interfaces by default.
+     - Mitigates post-compromise "living off the land" tweaks via sysfs tunables and device control paths.
+
+   - path /etc/oamac deny remote
+     - Protects OAMAC configuration and persisted policy files from remote modification.
+
+   - path /etc/oamac deny service
+     - Ensures services (non-interactive/background) cannot change OAMAC configuration at runtime; post-boot changes should use PHYSICAL-origin `oamacctl`.
+
+   - iface bpf-prog-load deny remote
+     - Blocks loading new BPF programs from remote-origin processes, closing a powerful kernel control vector after compromise.
+
+   - iface bpf-map-create deny remote
+     - Prevents remote-origin creation of new BPF maps.
+
+   - iface bpf-map-update deny remote
+     - Prevents remote-origin updates to existing BPF maps, including OAMAC’s policy maps.
+
+   - iface bpf-prog-load deny service
+     - Disallows services from loading BPF programs post-boot, keeping kernel control-plane modifications out of non-interactive paths.
+
+   - iface bpf-map-create deny service
+     - Disallows services from creating new BPF maps post-boot.
+
+   - iface bpf-map-update deny service
+     - Disallows services from modifying BPF maps post-boot; runtime policy management is restricted to PHYSICAL-origin via `oamacctl`.
+
+   Notes:
+   - Place specific allows (e.g., `/sys/kernel/btf allow remote`) before broad denies (e.g., `/sys deny remote`) because the first matching rule wins.
+   - Apply these strict interface/path denies as the final step of the boot oneshot so the loader can run before lockdown.
+
+2. Apply policies without restarting:
    ```bash
-   sudo systemctl restart oamac.service
+   sudo /usr/local/sbin/oamac-apply-policies.sh
    sudo oamacctl list
    ```
+   Note: After initialization, policies can only be removed via `oamacctl`. Avoid restarting `oamac.service` once SERVICE/REMOTE BPF denies are in place—the SERVICE-origin loader may be blocked. If a restart is required, temporarily relax the SERVICE/REMOTE BPF denies from a PHYSICAL session, restart, then re-apply and lock down again.
 
 3. From a **remote SSH session**, attempt to access `/sys` or load a BPF program; access should be denied according to policy.
 
